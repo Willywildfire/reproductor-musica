@@ -71,13 +71,6 @@ let isSeeking = false;
 let editingTrackId = null;
 let onlineSource = 'youtube'; // 'youtube' | 'audius'
 
-const DEFAULT_PIPED_INSTANCES = [
-  'https://pipedapi.kavin.rocks',
-  'https://api.piped.private.coffee',
-  'https://pipedapi.adminforge.de',
-  'https://pipedapi.drgns.space'
-];
-
 // DOM
 const audio = document.getElementById('audio-player');
 const fileInput = document.getElementById('file-input');
@@ -100,8 +93,9 @@ const libraryView = document.getElementById('library-view');
 const onlineView = document.getElementById('online-view');
 const srcYoutubeBtn = document.getElementById('src-youtube');
 const srcAudiusBtn = document.getElementById('src-audius');
-const pipedSettings = document.getElementById('piped-settings');
-const pipedInstanceInput = document.getElementById('piped-instance-input');
+const backendSettings = document.getElementById('backend-settings');
+const customBackendInput = document.getElementById('custom-backend-input');
+const saveBackendBtn = document.getElementById('save-backend-btn');
 const onlineSearchForm = document.getElementById('online-search-form');
 const onlineQueryInput = document.getElementById('online-query');
 const onlineResultsEl = document.getElementById('online-results');
@@ -129,6 +123,20 @@ const editSaveBtn = document.getElementById('edit-save');
 const playlistModal = document.getElementById('playlist-modal');
 const playlistModalList = document.getElementById('playlist-modal-list');
 const playlistModalClose = document.getElementById('playlist-modal-close');
+
+// Carreguem servidor yt-dlp personalitzat si existeix
+const savedBackend = localStorage.getItem('customYtdlpBackend') || '';
+customBackendInput.value = savedBackend;
+saveBackendBtn.onclick = () => {
+  const val = customBackendInput.value.trim().replace(/\/+$/, '');
+  localStorage.setItem('customYtdlpBackend', val);
+  showStatus(val ? `Servidor yt-dlp desat: ${val}` : 'Servidor personalitzat esborrat (s’usarà Cloudflare).');
+  setTimeout(hideStatus, 2500);
+};
+
+function getCustomBackend() {
+  return (localStorage.getItem('customYtdlpBackend') || '').trim().replace(/\/+$/, '');
+}
 
 // ===== 4. Utilitats =====
 function formatTime(sec) {
@@ -182,79 +190,64 @@ srcYoutubeBtn.onclick = () => {
   onlineSource = 'youtube';
   srcYoutubeBtn.classList.add('active');
   srcAudiusBtn.classList.remove('active');
-  pipedSettings.classList.remove('hidden');
+  backendSettings.classList.remove('hidden');
 };
 
 srcAudiusBtn.onclick = () => {
   onlineSource = 'audius';
   srcAudiusBtn.classList.add('active');
   srcYoutubeBtn.classList.remove('active');
-  pipedSettings.classList.add('hidden');
+  backendSettings.classList.add('hidden');
 };
 
-// ===== 6. Cercador Online (YouTube via Piped + Audius) =====
-function getPipedInstances() {
-  const custom = pipedInstanceInput.value.trim().replace(/\/+$/, '');
-  return custom ? [custom, ...DEFAULT_PIPED_INSTANCES] : DEFAULT_PIPED_INSTANCES;
-}
+// ===== 6. Cercador Online (Cloudflare Pages Functions + yt-dlp opcional + Audius) =====
+async function searchYouTube(query) {
+  const custom = getCustomBackend();
+  const endpoint = custom
+    ? `${custom}/search?q=${encodeURIComponent(query)}`
+    : `/api/yt-search?q=${encodeURIComponent(query)}`;
 
-async function fetchWithTimeout(url, ms = 9000) {
-  const controller = new AbortController();
-  const id = setTimeout(() => controller.abort(), ms);
-  try {
-    const res = await fetch(url, { signal: controller.signal });
-    clearTimeout(id);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return res;
-  } catch (err) {
-    clearTimeout(id);
-    throw err;
+  showStatus(custom ? 'Cercant a YouTube al teu servidor yt-dlp...' : 'Cercant a YouTube...');
+  const res = await fetch(endpoint);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || `Error cercant a YouTube (HTTP ${res.status})`);
   }
-}
-
-async function searchYouTubePiped(query) {
-  const instances = getPipedInstances();
-  let lastErr = null;
-  for (const base of instances) {
-    try {
-      showStatus(`Cercant a YouTube via ${new URL(base).hostname}...`);
-      const res = await fetchWithTimeout(`${base}/search?q=${encodeURIComponent(query)}&filter=music_songs`);
-      const data = await res.json();
-      const items = (data.items || []).filter((i) => i.url && i.url.includes('v='));
-      return {
-        instance: base,
-        results: items.slice(0, 15).map((item) => ({
-          source: 'youtube',
-          instance: base,
-          id: new URL('https://youtube.com' + item.url).searchParams.get('v'),
-          title: item.title || 'Sense títol',
-          artist: item.uploaderName || 'YouTube',
-          duration: item.duration || 0,
-          thumbnail: item.thumbnail || './icon-512.png'
-        }))
-      };
-    } catch (err) {
-      lastErr = err;
-    }
-  }
-  throw new Error(`Cap instància pública de YouTube/Piped ha respost (${lastErr?.message || 'bloquejat/CORS'}). Prova Audius o posa una instància Piped pròpia.`);
+  return data.results || [];
 }
 
 async function searchAudius(query) {
   showStatus('Cercant a Audius...');
-  const res = await fetchWithTimeout(`https://api.audius.co/v1/tracks/search?query=${encodeURIComponent(query)}&app_name=OfflineMusicPWA`);
+  const res = await fetch(`https://api.audius.co/v1/tracks/search?query=${encodeURIComponent(query)}&app_name=OfflineMusicPWA`);
+  if (!res.ok) throw new Error(`Audius HTTP ${res.status}`);
   const data = await res.json();
-  return {
-    results: (data.data || []).slice(0, 15).map((track) => ({
-      source: 'audius',
-      id: track.id,
-      title: track.title || 'Sense títol',
-      artist: track.user?.name || 'Audius',
-      duration: track.duration || 0,
-      thumbnail: track.artwork?.['480x480'] || track.artwork?.['150x150'] || './icon-512.png',
-      streamUrl: `https://api.audius.co/v1/tracks/${track.id}/stream?app_name=OfflineMusicPWA`
-    }))
-  };
+  return (data.data || []).slice(0, 15).map((track) => ({
+    source: 'audius',
+    id: track.id,
+    title: track.title || 'Sense títol',
+    artist: track.user?.name || 'Audius',
+    duration: track.duration || 0,
+    thumbnail: track.artwork?.['480x480'] || track.artwork?.['150x150'] || './icon-512.png',
+    streamUrl: `https://api.audius.co/v1/tracks/${track.id}/stream?app_name=OfflineMusicPWA`
+  }));
+}
+
+async function resolveAudioUrl(item) {
+  if (item.source === 'audius') {
+    return { url: item.streamUrl, mimeType: 'audio/mpeg' };
+  }
+
+  const custom = getCustomBackend();
+  if (custom) {
+    return { url: `${custom}/audio?id=${encodeURIComponent(item.id)}`, mimeType: 'audio/mp4' };
+  }
+
+  const res = await fetch(`/api/yt-stream?id=${encodeURIComponent(item.id)}`);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.ok || !data.proxiedUrl) {
+    throw new Error(data.error || `No s'ha pogut obtenir l'àudio (HTTP ${res.status})`);
+  }
+  return { url: data.proxiedUrl, mimeType: data.mimeType || 'audio/mp4' };
 }
 
 onlineSearchForm.addEventListener('submit', async (e) => {
@@ -266,9 +259,9 @@ onlineSearchForm.addEventListener('submit', async (e) => {
   onlineEmptyEl.classList.add('hidden');
 
   try {
-    const data = onlineSource === 'youtube' ? await searchYouTubePiped(q) : await searchAudius(q);
+    const results = onlineSource === 'youtube' ? await searchYouTube(q) : await searchAudius(q);
     hideStatus();
-    renderOnlineResults(data.results);
+    renderOnlineResults(results);
   } catch (err) {
     showStatus(err.message, true);
     onlineEmptyEl.classList.remove('hidden');
@@ -305,6 +298,15 @@ function renderOnlineResults(items) {
     const actions = document.createElement('div');
     actions.className = 'track-actions';
 
+    const streamBtn = document.createElement('button');
+    streamBtn.className = 'online-play-btn';
+    streamBtn.title = 'Reproduir online';
+    streamBtn.textContent = '▶';
+    streamBtn.onclick = async (e) => {
+      e.stopPropagation();
+      await playOnlineTrack(item, streamBtn);
+    };
+
     const dlBtn = document.createElement('button');
     dlBtn.className = 'dl-btn';
     dlBtn.textContent = '⬇ Offline';
@@ -313,44 +315,85 @@ function renderOnlineResults(items) {
       await downloadOnlineTrack(item, dlBtn);
     };
 
-    actions.appendChild(dlBtn);
+    actions.append(streamBtn, dlBtn);
     li.append(cover, info, actions);
+    li.onclick = () => playOnlineTrack(item, streamBtn);
     onlineResultsEl.appendChild(li);
   });
+}
+
+async function playOnlineTrack(item, btn) {
+  btn.disabled = true;
+  btn.textContent = '…';
+  try {
+    showStatus(`Carregant àudio online: "${item.title}"...`);
+    const resolved = await resolveAudioUrl(item);
+
+    if (currentAudioUrl) {
+      URL.revokeObjectURL(currentAudioUrl);
+      currentAudioUrl = null;
+    }
+    currentTrackId = null;
+
+    audio.src = resolved.url;
+    await audio.play();
+
+    playerCover.src = item.thumbnail || './icon-512.png';
+    playerTitle.textContent = item.title;
+    playerArtist.textContent = `${item.artist} (Online)`;
+    playBtn.textContent = '⏸';
+    updateMediaSession(item, item.thumbnail || './icon-512.png');
+    hideStatus();
+  } catch (err) {
+    showStatus(`No s'ha pogut reproduir: ${err.message}`, true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '▶';
+  }
 }
 
 async function downloadOnlineTrack(item, btn) {
   btn.disabled = true;
   btn.textContent = 'Baixant...';
   try {
-    let audioUrl = item.streamUrl;
-
-    if (item.source === 'youtube') {
-      showStatus(`Obtenint flux d'àudio de YouTube per "${item.title}"...`);
-      const res = await fetchWithTimeout(`${item.instance}/streams/${item.id}`, 12000);
-      const data = await res.json();
-      const streams = (data.audioStreams || []).sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0));
-      if (!streams.length) throw new Error('No s’ha trobat cap pista d’àudio disponible.');
-      audioUrl = streams[0].url;
-    }
+    showStatus(`Preparant descàrrega de "${item.title}"...`);
+    const resolved = await resolveAudioUrl(item);
 
     showStatus(`Descarregant àudio al dispositiu: "${item.title}"...`);
-    const audioRes = await fetch(audioUrl);
-    if (!audioRes.ok) throw new Error(`Error baixant àudio (HTTP ${audioRes.status})`);
-    const audioBlob = await audioRes.blob();
+    const audioRes = await fetch(resolved.url);
+    if (!audioRes.ok) {
+      throw new Error(`El servidor ha retornat HTTP ${audioRes.status}`);
+    }
+
+    const rawBlob = await audioRes.blob();
+    const contentType = (audioRes.headers.get('content-type') || rawBlob.type || resolved.mimeType).toLowerCase();
+
+    // Evitem guardar pàgines d'error HTML o fitxers buits com si fossin cançons
+    if (rawBlob.size < 15000 || contentType.includes('text/html') || contentType.includes('application/json')) {
+      throw new Error('La resposta rebuda no era un fitxer d’àudio vàlid.');
+    }
+
+    const finalMime = contentType.startsWith('audio/') ? contentType.split(';')[0] : resolved.mimeType;
+    const audioBlob = new Blob([rawBlob], { type: finalMime });
 
     let coverBlob = null;
     try {
-      const imgRes = await fetch(item.thumbnail);
-      if (imgRes.ok) coverBlob = await imgRes.blob();
-    } catch {
-      // Si la caràtula té CORS, guardem sense caràtula
-    }
+      const thumbFetchUrl = item.thumbnail.startsWith('http')
+        ? `/api/proxy?url=${encodeURIComponent(item.thumbnail)}`
+        : item.thumbnail;
+      const imgRes = await fetch(thumbFetchUrl);
+      if (imgRes.ok) {
+        const b = await imgRes.blob();
+        if (b.size > 500) coverBlob = b;
+      }
+    } catch {}
+
+    const duration = item.duration || (await getAudioDuration(audioBlob));
 
     await dbPut('tracks', {
       title: item.title,
       artist: item.artist,
-      duration: item.duration || 0,
+      duration,
       blob: audioBlob,
       coverBlob,
       addedAt: Date.now()
@@ -358,20 +401,20 @@ async function downloadOnlineTrack(item, btn) {
 
     await reloadData();
     btn.textContent = '✓ Desat';
-    showStatus(`"${item.title}" desada a la biblioteca offline!`);
+    showStatus(`"${item.title}" desada a Biblioteca (Offline)!`);
     setTimeout(hideStatus, 3000);
   } catch (err) {
     btn.disabled = false;
     btn.textContent = '⬇ Offline';
-    showStatus(`No s'ha pogut descarregar: ${err.message}. (És habitual que YouTube bloquegi descàrregues directes per CORS).`, true);
+    showStatus(`No s'ha pogut descarregar: ${err.message}`, true);
   }
 }
 
 // ===== 7. Importació de fitxers locals + ID3 =====
-function getAudioDuration(file) {
+function getAudioDuration(fileOrBlob) {
   return new Promise((resolve) => {
     const tempAudio = new Audio();
-    const url = URL.createObjectURL(file);
+    const url = URL.createObjectURL(fileOrBlob);
     const timeout = setTimeout(() => {
       URL.revokeObjectURL(url);
       resolve(0);
@@ -631,22 +674,32 @@ function renderAll() {
 }
 
 // ===== 9. Reproducció i Media Session API =====
-function playTrackById(id) {
+async function playTrackById(id) {
   const track = tracks.find((t) => t.id === id);
   if (!track) return;
+
+  if (!track.blob || track.blob.size < 1000) {
+    showStatus('Aquest fitxer d’àudio està malmès o buit. Elimina’l i torna’l a importar/descarregar.', true);
+    return;
+  }
 
   if (currentAudioUrl) URL.revokeObjectURL(currentAudioUrl);
   currentAudioUrl = URL.createObjectURL(track.blob);
   currentTrackId = track.id;
 
-  audio.src = currentAudioUrl;
-  audio.play().catch(console.error);
-
   const coverUrl = getCoverUrl(track);
   playerCover.src = coverUrl;
   playerTitle.textContent = track.title;
   playerArtist.textContent = track.artist;
-  playBtn.textContent = '⏸';
+
+  audio.src = currentAudioUrl;
+  try {
+    await audio.play();
+    hideStatus();
+    playBtn.textContent = '⏸';
+  } catch (err) {
+    showStatus(`Error reproduint àudio: ${err.message}`, true);
+  }
 
   updateMediaSession(track, coverUrl);
   renderTracks();
@@ -671,12 +724,12 @@ function updateMediaSession(track, coverUrl) {
 }
 
 function togglePlay() {
-  if (!currentTrackId) {
+  if (!audio.src) {
     const visible = getVisibleTracks();
     if (visible.length) playTrackById(visible[0].id);
     return;
   }
-  if (audio.paused) audio.play();
+  if (audio.paused) audio.play().catch((e) => showStatus(`Error: ${e.message}`, true));
   else audio.pause();
 }
 
@@ -708,6 +761,13 @@ function playPrev() {
   const prevIdx = idx <= 0 ? queue.length - 1 : idx - 1;
   playTrackById(queue[prevIdx].id);
 }
+
+audio.addEventListener('error', () => {
+  if (audio.src) {
+    showStatus('El navegador no ha pogut reproduir aquest flux d’àudio (format no suportat o enllaç bloquejat).', true);
+    playBtn.textContent = '▶';
+  }
+});
 
 audio.addEventListener('play', () => {
   playBtn.textContent = '⏸';

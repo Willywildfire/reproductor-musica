@@ -37,16 +37,19 @@
     <!-- Controls de Cerca Online -->
     <div id="online-controls" class="hidden">
       <div class="source-row">
-        <button id="src-youtube" class="chip active">YouTube (Piped)</button>
-        <button id="src-audius" class="chip">Audius (Obert)</button>
+        <button id="src-youtube" class="chip active">YouTube</button>
+        <button id="src-audius" class="chip">Audius (100% Obert)</button>
       </div>
       <form id="online-search-form" class="online-search-form">
         <input id="online-query" type="search" placeholder="Cerca cançó o artista online..." autocomplete="off" required />
         <button type="submit" class="btn-primary">Cercar</button>
       </form>
-      <details id="piped-settings" class="piped-settings">
-        <summary>Instància Piped (si YouTube bloqueja)</summary>
-        <input id="piped-instance-input" type="url" placeholder="https://pipedapi.kavin.rocks" />
+      <details id="backend-settings" class="piped-settings">
+        <summary>Servidor propi yt-dlp (opcional si YouTube bloqueja Cloudflare)</summary>
+        <div class="backend-row">
+          <input id="custom-backend-input" type="url" placeholder="https://el-teu-servidor.onrender.com" />
+          <button id="save-backend-btn" type="button" class="btn-secondary">Desar</button>
+        </div>
       </details>
     </div>
   </header>
@@ -63,7 +66,7 @@
       <ul id="track-list" class="track-list"></ul>
       <div id="empty-state" class="empty-state hidden">
         <p>No hi ha cap cançó desada.</p>
-        <p class="sub">Prem <strong>+ Importar</strong> o ves a <strong>Cercar Online</strong> per descarregar-ne.</p>
+        <p class="sub">Prem <strong>+ Importar</strong> o ves a <strong>Cercar Online</strong> per escoltar i descarregar música.</p>
       </div>
     </section>
 
@@ -71,8 +74,8 @@
     <section id="online-view" class="hidden">
       <ul id="online-results" class="track-list"></ul>
       <div id="online-empty" class="empty-state">
-        <p>Cerca música online per escoltar o descarregar.</p>
-        <p class="sub">Si YouTube falla per bloquejos CORS, prova la pestanya <strong>Audius (Obert)</strong> o canvia la instància Piped.</p>
+        <p>Cerca música online per reproduir o desar offline.</p>
+        <p class="sub">Prem <strong>▶</strong> per escoltar al moment o <strong>⬇</strong> per guardar-la a la memòria del mòbil.</p>
       </div>
     </section>
   </main>

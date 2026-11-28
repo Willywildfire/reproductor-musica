@@ -1,4 +1,4 @@
-const CACHE_NAME = 'offline-music-v2';
+const CACHE_NAME = 'offline-music-v3';
 const ASSETS = [
   './',
   './index.html',
@@ -29,8 +29,8 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
   const url = new URL(event.request.url);
-  // No interceptem peticions externes (API de YouTube/Piped o Audius)
-  if (url.origin !== self.location.origin) return;
+  // No interceptem peticions externes ni les nostres Cloudflare Pages Functions (/api/*)
+  if (url.origin !== self.location.origin || url.pathname.startsWith('/api/')) return;
 
   event.respondWith(
     caches.match(event.request).then((cached) => {
