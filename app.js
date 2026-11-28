@@ -1,4 +1,4 @@
-// ===== 1. Registre del Service Worker i persistència d'emmagatzematge =====
+// ===== 1. Registre del Service Worker i persistència =====
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('./sw.js').catch(console.error);
@@ -57,7 +57,7 @@ function dbDelete(storeName, id) {
   });
 }
 
-// ===== 3. Estat de l'aplicació =====
+// ===== 3. Estat =====
 let tracks = [];
 let playlists = [];
 let activePlaylistId = 'all';
@@ -66,11 +66,19 @@ let currentTrackId = null;
 let currentAudioUrl = null;
 let coverUrlCache = new Map();
 let isShuffle = false;
-let repeatMode = 'off'; // 'off' | 'all' | 'one'
+let repeatMode = 'off';
 let isSeeking = false;
 let editingTrackId = null;
+let onlineSource = 'youtube'; // 'youtube' | 'audius'
 
-// Elements DOM
+const DEFAULT_PIPED_INSTANCES = [
+  'https://pipedapi.kavin.rocks',
+  'https://api.piped.private.coffee',
+  'https://pipedapi.adminforge.de',
+  'https://pipedapi.drgns.space'
+];
+
+// DOM
 const audio = document.getElementById('audio-player');
 const fileInput = document.getElementById('file-input');
 const searchInput = document.getElementById('search-input');
@@ -83,6 +91,23 @@ const trackListEl = document.getElementById('track-list');
 const emptyStateEl = document.getElementById('empty-state');
 const statusBanner = document.getElementById('status-banner');
 
+// Pestanyes i cerca online
+const tabLibrary = document.getElementById('tab-library');
+const tabOnline = document.getElementById('tab-online');
+const libraryControls = document.getElementById('library-controls');
+const onlineControls = document.getElementById('online-controls');
+const libraryView = document.getElementById('library-view');
+const onlineView = document.getElementById('online-view');
+const srcYoutubeBtn = document.getElementById('src-youtube');
+const srcAudiusBtn = document.getElementById('src-audius');
+const pipedSettings = document.getElementById('piped-settings');
+const pipedInstanceInput = document.getElementById('piped-instance-input');
+const onlineSearchForm = document.getElementById('online-search-form');
+const onlineQueryInput = document.getElementById('online-query');
+const onlineResultsEl = document.getElementById('online-results');
+const onlineEmptyEl = document.getElementById('online-empty');
+
+// Reproductor
 const playerCover = document.getElementById('player-cover');
 const playerTitle = document.getElementById('player-title');
 const playerArtist = document.getElementById('player-artist');
@@ -95,17 +120,17 @@ const seekBar = document.getElementById('seek-bar');
 const currentTimeEl = document.getElementById('current-time');
 const totalTimeEl = document.getElementById('total-time');
 
+// Modals
 const editModal = document.getElementById('edit-modal');
 const editTitleInput = document.getElementById('edit-title');
 const editArtistInput = document.getElementById('edit-artist');
 const editCancelBtn = document.getElementById('edit-cancel');
 const editSaveBtn = document.getElementById('edit-save');
-
 const playlistModal = document.getElementById('playlist-modal');
 const playlistModalList = document.getElementById('playlist-modal-list');
 const playlistModalClose = document.getElementById('playlist-modal-close');
 
-// ===== 4. Utilitats i lector bàsic d'etiquetes ID3v2 =====
+// ===== 4. Utilitats =====
 function formatTime(sec) {
   if (!Number.isFinite(sec) || sec < 0) return '0:00';
   const m = Math.floor(sec / 60);
@@ -113,13 +138,15 @@ function formatTime(sec) {
   return `${m}:${s.toString().padStart(2, '0')}`;
 }
 
-function showStatus(msg) {
+function showStatus(msg, isError = false) {
   statusBanner.textContent = msg;
+  statusBanner.classList.toggle('error', isError);
   statusBanner.classList.remove('hidden');
 }
 
 function hideStatus() {
   statusBanner.classList.add('hidden');
+  statusBanner.classList.remove('error');
 }
 
 function getCoverUrl(track) {
@@ -130,6 +157,217 @@ function getCoverUrl(track) {
   return coverUrlCache.get(track.id);
 }
 
+// ===== 5. Navegació entre pestanyes =====
+tabLibrary.onclick = () => {
+  tabLibrary.classList.add('active');
+  tabOnline.classList.remove('active');
+  libraryControls.classList.remove('hidden');
+  onlineControls.classList.add('hidden');
+  libraryView.classList.remove('hidden');
+  onlineView.classList.add('hidden');
+  hideStatus();
+};
+
+tabOnline.onclick = () => {
+  tabOnline.classList.add('active');
+  tabLibrary.classList.remove('active');
+  onlineControls.classList.remove('hidden');
+  libraryControls.classList.add('hidden');
+  onlineView.classList.remove('hidden');
+  libraryView.classList.add('hidden');
+  hideStatus();
+};
+
+srcYoutubeBtn.onclick = () => {
+  onlineSource = 'youtube';
+  srcYoutubeBtn.classList.add('active');
+  srcAudiusBtn.classList.remove('active');
+  pipedSettings.classList.remove('hidden');
+};
+
+srcAudiusBtn.onclick = () => {
+  onlineSource = 'audius';
+  srcAudiusBtn.classList.add('active');
+  srcYoutubeBtn.classList.remove('active');
+  pipedSettings.classList.add('hidden');
+};
+
+// ===== 6. Cercador Online (YouTube via Piped + Audius) =====
+function getPipedInstances() {
+  const custom = pipedInstanceInput.value.trim().replace(/\/+$/, '');
+  return custom ? [custom, ...DEFAULT_PIPED_INSTANCES] : DEFAULT_PIPED_INSTANCES;
+}
+
+async function fetchWithTimeout(url, ms = 9000) {
+  const controller = new AbortController();
+  const id = setTimeout(() => controller.abort(), ms);
+  try {
+    const res = await fetch(url, { signal: controller.signal });
+    clearTimeout(id);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res;
+  } catch (err) {
+    clearTimeout(id);
+    throw err;
+  }
+}
+
+async function searchYouTubePiped(query) {
+  const instances = getPipedInstances();
+  let lastErr = null;
+  for (const base of instances) {
+    try {
+      showStatus(`Cercant a YouTube via ${new URL(base).hostname}...`);
+      const res = await fetchWithTimeout(`${base}/search?q=${encodeURIComponent(query)}&filter=music_songs`);
+      const data = await res.json();
+      const items = (data.items || []).filter((i) => i.url && i.url.includes('v='));
+      return {
+        instance: base,
+        results: items.slice(0, 15).map((item) => ({
+          source: 'youtube',
+          instance: base,
+          id: new URL('https://youtube.com' + item.url).searchParams.get('v'),
+          title: item.title || 'Sense títol',
+          artist: item.uploaderName || 'YouTube',
+          duration: item.duration || 0,
+          thumbnail: item.thumbnail || './icon-512.png'
+        }))
+      };
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw new Error(`Cap instància pública de YouTube/Piped ha respost (${lastErr?.message || 'bloquejat/CORS'}). Prova Audius o posa una instància Piped pròpia.`);
+}
+
+async function searchAudius(query) {
+  showStatus('Cercant a Audius...');
+  const res = await fetchWithTimeout(`https://api.audius.co/v1/tracks/search?query=${encodeURIComponent(query)}&app_name=OfflineMusicPWA`);
+  const data = await res.json();
+  return {
+    results: (data.data || []).slice(0, 15).map((track) => ({
+      source: 'audius',
+      id: track.id,
+      title: track.title || 'Sense títol',
+      artist: track.user?.name || 'Audius',
+      duration: track.duration || 0,
+      thumbnail: track.artwork?.['480x480'] || track.artwork?.['150x150'] || './icon-512.png',
+      streamUrl: `https://api.audius.co/v1/tracks/${track.id}/stream?app_name=OfflineMusicPWA`
+    }))
+  };
+}
+
+onlineSearchForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const q = onlineQueryInput.value.trim();
+  if (!q) return;
+
+  onlineResultsEl.innerHTML = '';
+  onlineEmptyEl.classList.add('hidden');
+
+  try {
+    const data = onlineSource === 'youtube' ? await searchYouTubePiped(q) : await searchAudius(q);
+    hideStatus();
+    renderOnlineResults(data.results);
+  } catch (err) {
+    showStatus(err.message, true);
+    onlineEmptyEl.classList.remove('hidden');
+  }
+});
+
+function renderOnlineResults(items) {
+  onlineResultsEl.innerHTML = '';
+  if (!items.length) {
+    onlineEmptyEl.classList.remove('hidden');
+    return;
+  }
+
+  items.forEach((item) => {
+    const li = document.createElement('li');
+    li.className = 'track-item';
+
+    const cover = document.createElement('img');
+    cover.className = 'cover';
+    cover.src = item.thumbnail;
+    cover.alt = '';
+    cover.onerror = () => { cover.src = './icon-512.png'; };
+
+    const info = document.createElement('div');
+    info.className = 'track-info';
+    const titleEl = document.createElement('div');
+    titleEl.className = 'track-title';
+    titleEl.textContent = item.title;
+    const artistEl = document.createElement('div');
+    artistEl.className = 'track-artist';
+    artistEl.textContent = `${item.artist} · ${formatTime(item.duration)}`;
+    info.append(titleEl, artistEl);
+
+    const actions = document.createElement('div');
+    actions.className = 'track-actions';
+
+    const dlBtn = document.createElement('button');
+    dlBtn.className = 'dl-btn';
+    dlBtn.textContent = '⬇ Offline';
+    dlBtn.onclick = async (e) => {
+      e.stopPropagation();
+      await downloadOnlineTrack(item, dlBtn);
+    };
+
+    actions.appendChild(dlBtn);
+    li.append(cover, info, actions);
+    onlineResultsEl.appendChild(li);
+  });
+}
+
+async function downloadOnlineTrack(item, btn) {
+  btn.disabled = true;
+  btn.textContent = 'Baixant...';
+  try {
+    let audioUrl = item.streamUrl;
+
+    if (item.source === 'youtube') {
+      showStatus(`Obtenint flux d'àudio de YouTube per "${item.title}"...`);
+      const res = await fetchWithTimeout(`${item.instance}/streams/${item.id}`, 12000);
+      const data = await res.json();
+      const streams = (data.audioStreams || []).sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0));
+      if (!streams.length) throw new Error('No s’ha trobat cap pista d’àudio disponible.');
+      audioUrl = streams[0].url;
+    }
+
+    showStatus(`Descarregant àudio al dispositiu: "${item.title}"...`);
+    const audioRes = await fetch(audioUrl);
+    if (!audioRes.ok) throw new Error(`Error baixant àudio (HTTP ${audioRes.status})`);
+    const audioBlob = await audioRes.blob();
+
+    let coverBlob = null;
+    try {
+      const imgRes = await fetch(item.thumbnail);
+      if (imgRes.ok) coverBlob = await imgRes.blob();
+    } catch {
+      // Si la caràtula té CORS, guardem sense caràtula
+    }
+
+    await dbPut('tracks', {
+      title: item.title,
+      artist: item.artist,
+      duration: item.duration || 0,
+      blob: audioBlob,
+      coverBlob,
+      addedAt: Date.now()
+    });
+
+    await reloadData();
+    btn.textContent = '✓ Desat';
+    showStatus(`"${item.title}" desada a la biblioteca offline!`);
+    setTimeout(hideStatus, 3000);
+  } catch (err) {
+    btn.disabled = false;
+    btn.textContent = '⬇ Offline';
+    showStatus(`No s'ha pogut descarregar: ${err.message}. (És habitual que YouTube bloquegi descàrregues directes per CORS).`, true);
+  }
+}
+
+// ===== 7. Importació de fitxers locals + ID3 =====
 function getAudioDuration(file) {
   return new Promise((resolve) => {
     const tempAudio = new Audio();
@@ -138,7 +376,6 @@ function getAudioDuration(file) {
       URL.revokeObjectURL(url);
       resolve(0);
     }, 4000);
-
     tempAudio.onloadedmetadata = () => {
       clearTimeout(timeout);
       const dur = Number.isFinite(tempAudio.duration) ? tempAudio.duration : 0;
@@ -218,9 +455,7 @@ async function parseID3v2(file) {
       }
       offset += size;
     }
-  } catch {
-    // Si falla el parseig, fem servir el nom del fitxer
-  }
+  } catch {}
   return result;
 }
 
@@ -247,7 +482,6 @@ function parseFilename(name) {
   return { artist: 'Artista desconegut', title: clean.trim() };
 }
 
-// ===== 5. Importació de fitxers =====
 fileInput.addEventListener('change', async (e) => {
   const files = Array.from(e.target.files || []);
   if (!files.length) return;
@@ -274,7 +508,7 @@ fileInput.addEventListener('change', async (e) => {
   await reloadData();
 });
 
-// ===== 6. Filtratge i renderitzat =====
+// ===== 8. Renderitzat Biblioteca =====
 function getVisibleTracks() {
   let list = tracks;
   if (activePlaylistId !== 'all') {
@@ -396,14 +630,12 @@ function renderAll() {
   renderTracks();
 }
 
-// ===== 7. Reproducció i Media Session API =====
+// ===== 9. Reproducció i Media Session API =====
 function playTrackById(id) {
   const track = tracks.find((t) => t.id === id);
   if (!track) return;
 
-  if (currentAudioUrl) {
-    URL.revokeObjectURL(currentAudioUrl);
-  }
+  if (currentAudioUrl) URL.revokeObjectURL(currentAudioUrl);
   currentAudioUrl = URL.createObjectURL(track.blob);
   currentTrackId = track.id;
 
@@ -427,7 +659,6 @@ function updateMediaSession(track, coverUrl) {
     artist: track.artist,
     artwork: [{ src: coverUrl, sizes: '512x512', type: 'image/png' }]
   });
-
   navigator.mediaSession.setActionHandler('play', () => audio.play());
   navigator.mediaSession.setActionHandler('pause', () => audio.pause());
   navigator.mediaSession.setActionHandler('previoustrack', playPrev);
@@ -452,7 +683,6 @@ function togglePlay() {
 function playNext() {
   const queue = getVisibleTracks();
   if (!queue.length) return;
-
   if (isShuffle && queue.length > 1) {
     let next;
     do {
@@ -461,15 +691,10 @@ function playNext() {
     playTrackById(next.id);
     return;
   }
-
   const idx = queue.findIndex((t) => t.id === currentTrackId);
-  if (idx === -1) {
-    playTrackById(queue[0].id);
-  } else if (idx + 1 < queue.length) {
-    playTrackById(queue[idx + 1].id);
-  } else if (repeatMode === 'all') {
-    playTrackById(queue[0].id);
-  }
+  if (idx === -1) playTrackById(queue[0].id);
+  else if (idx + 1 < queue.length) playTrackById(queue[idx + 1].id);
+  else if (repeatMode === 'all') playTrackById(queue[0].id);
 }
 
 function playPrev() {
@@ -546,7 +771,7 @@ repeatBtn.addEventListener('click', () => {
   }
 });
 
-// ===== 8. Gestió d'edició, eliminació i playlists =====
+// ===== 10. Modals =====
 function openEditModal(track) {
   editingTrackId = track.id;
   editTitleInput.value = track.title;
@@ -609,7 +834,6 @@ deletePlaylistBtn.onclick = async () => {
 
 function openPlaylistModal(trackId) {
   playlistModalList.innerHTML = '';
-
   if (!playlists.length) {
     const emptyMsg = document.createElement('p');
     emptyMsg.style.color = '#9898ad';
@@ -627,11 +851,8 @@ function openPlaylistModal(trackId) {
       statusSpan.textContent = exists ? '✓ A la llista' : '+ Afegir';
       btn.append(nameSpan, statusSpan);
       btn.onclick = async () => {
-        if (exists) {
-          pl.trackIds = pl.trackIds.filter((id) => id !== trackId);
-        } else {
-          pl.trackIds.push(trackId);
-        }
+        if (exists) pl.trackIds = pl.trackIds.filter((id) => id !== trackId);
+        else pl.trackIds.push(trackId);
         await dbPut('playlists', pl);
         await reloadData();
         openPlaylistModal(trackId);
@@ -649,7 +870,7 @@ searchInput.addEventListener('input', (e) => {
   renderTracks();
 });
 
-// ===== 9. Inicialització =====
+// ===== 11. Inicialització =====
 async function reloadData() {
   tracks = await dbGetAll('tracks');
   playlists = await dbGetAll('playlists');

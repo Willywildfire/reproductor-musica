@@ -1,4 +1,4 @@
-const CACHE_NAME = 'offline-music-v1';
+const CACHE_NAME = 'offline-music-v2';
 const ASSETS = [
   './',
   './index.html',
@@ -28,6 +28,10 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
+  const url = new URL(event.request.url);
+  // No interceptem peticions externes (API de YouTube/Piped o Audius)
+  if (url.origin !== self.location.origin) return;
+
   event.respondWith(
     caches.match(event.request).then((cached) => {
       return cached || fetch(event.request).catch(() => caches.match('./index.html'));

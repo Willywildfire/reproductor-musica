@@ -1,7 +1,7 @@
 {
   "name": "Offline Music",
   "short_name": "Music",
-  "description": "Reproductor de música 100% offline",
+  "description": "Reproductor de música offline amb cercador online",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",
